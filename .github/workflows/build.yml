@@ -1,0 +1,62 @@
+name: Build M1ntJIT 1-Target IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Compile 1-Target App & Package IPA
+        run: |
+          set -e
+          APP_DIR="build/Payload/M1ntJIT.app"
+          mkdir -p "$APP_DIR"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+
+          xcrun -sdk iphoneos swiftc \
+            -target arm64-apple-ios16.0 \
+            -sdk "$SDK" \
+            -O \
+            -module-name M1ntJIT \
+            -parse-as-library \
+            src/App.swift \
+            -o "$APP_DIR/M1ntJIT"
+
+          cp Config/MainInfo.plist "$APP_DIR/Info.plist"
+
+          python3 - << 'PY'
+          import struct, zlib
+          w, h = 180, 180
+          raw = bytearray()
+          for y in range(h):
+              raw.append(0)
+              for x in range(w):
+                  d2 = (x - 90)**2 + (y - 90)**2
+                  ring = 44**2 <= d2 <= 52**2
+                  core = d2 <= 18**2
+                  if ring or core:
+                      raw.extend((0, 255, 160))
+                  else:
+                      raw.extend((10, 14, 22))
+          def chunk(tag, data):
+              return struct.pack('!I', len(data)) + tag + data + struct.pack('!I', zlib.crc32(tag + data) & 0xffffffff)
+          ihdr = struct.pack('!IIBBBBB', w, h, 8, 2, 0, 0, 0)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', zlib.compress(bytes(raw), 9)) + chunk(b'IEND', b'')
+          open('build/Payload/M1ntJIT.app/AppIcon.png', 'wb').write(png)
+          PY
+
+          codesign --force --sign - --timestamp=none "$APP_DIR"
+          (cd build && zip -r M1ntJIT_1target_unsigned.ipa Payload)
+          ls -lh build/M1ntJIT_1target_unsigned.ipa
+
+      - name: Upload M1ntJIT IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: M1ntJIT-1Target-IPA
+          path: build/M1ntJIT_1target_unsigned.ipa
